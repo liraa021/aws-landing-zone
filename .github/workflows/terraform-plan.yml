@@ -1,0 +1,134 @@
+name: Terraform Plan
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+    paths:
+      - 'modules/**'
+      - 'live/**'
+    labels: ['plan']
+
+permissions:
+  contents: read
+  pull-requests: write
+  id-token: write
+
+env:
+  TF_VERSION: "1.9.5"
+  AWS_REGION: "us-east-1"
+
+jobs:
+  plan:
+    name: Plan (${{ matrix.account }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        account:
+          - mgmt
+          - log-archive
+          - audit
+          - network
+          - shared
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Configure AWS Credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets[format('{0}_ACCOUNT_ID', upper(matrix.account))] }}:role/GitHubActions-Terraform
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Terragrunt Init
+        working-directory: ./live/${{ matrix.account }}
+        run: |
+          terragrunt run-all init --terragrunt-non-interactive
+
+      - name: Terragrunt Plan
+        id: plan
+        working-directory: ./live/${{ matrix.account }}
+        run: |
+          terragrunt run-all plan --terragrunt-non-interactive -out=tfplan-${{ matrix.account }}.binary
+
+      - name: Convert Plan to JSON
+        if: always()
+        working-directory: ./live/${{ matrix.account }}
+        run: |
+          terragrunt run-all show -json tfplan-${{ matrix.account }}.binary > tfplan-${{ matrix.account }}.json || true
+
+      - name: Upload Plan Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tfplan-${{ matrix.account }}
+          path: live/${{ matrix.account }}/tfplan-${{ matrix.account }}.json
+          retention-days: 7
+
+      - name: Comment Plan Summary on PR
+        if: always()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+            
+            const planPath = `live/${{ matrix.account }}/tfplan-${{ matrix.account }}.json`;
+            if (!fs.existsSync(planPath)) {
+              return;
+            }
+            
+            const plan = JSON.parse(fs.readFileSync(planPath, 'utf8'));
+            const modules = plan.planned_values?.root_module?.child_modules || [];
+            
+            let summary = `## 📋 Terraform Plan: **${{ matrix.account }}**\n\n`;
+            
+            let totalAdd = 0, totalChange = 0, totalDestroy = 0;
+            
+            for (const mod of modules) {
+              const actions = mod.actions || [];
+              const add = actions.filter(a => a === 'create').length;
+              const change = actions.filter(a => a === 'update').length;
+              const destroy = actions.filter(a => a === 'delete').length;
+              
+              if (add > 0 || change > 0 || destroy > 0) {
+                summary += `- **${mod.address}**: +${add} ~${change} -${destroy}\n`;
+                totalAdd += add;
+                totalChange += change;
+                totalDestroy += destroy;
+              }
+            }
+            
+            summary += `\n**Total**: +${totalAdd} ~${totalChange} -${totalDestroy}\n`;
+            
+            if (totalDestroy > 0) {
+              summary += `\n⚠️ **ATENÇÃO**: ${totalDestroy} recurso(s) serão destruídos!`;
+            }
+            
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.payload.pull_request.number
+            });
+            
+            const existingComment = comments.find(c => c.body.includes(`Terraform Plan: **${{ matrix.account }}**`));
+            
+            if (existingComment) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existingComment.id,
+                body: summary
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.payload.pull_request.number,
+                body: summary
+              });
+            }

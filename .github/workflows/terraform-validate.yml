@@ -1,0 +1,139 @@
+name: Terraform Validate & Policy Check
+
+on:
+  pull_request:
+    paths:
+      - 'modules/**'
+      - 'live/**'
+      - '.github/workflows/terraform-validate.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'modules/**'
+      - 'live/**'
+
+permissions:
+  contents: read
+  pull-requests: write
+  security-events: write
+
+env:
+  TF_VERSION: "1.9.5"
+  TFLINT_VERSION: "0.55.0"
+  CHECKOV_VERSION: "3.2.100"
+  TFSEC_VERSION: "1.28.14"
+  KICS_VERSION: "2.0.0"
+
+jobs:
+  validate:
+    name: Validate (fmt, validate, tflint)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Terraform Format Check
+        run: |
+          find . -name "*.tf" -not -path "./.terraform/*" | xargs terraform fmt -check -diff
+
+      - name: Setup TFLint
+        uses: terraform-linters/setup-tflint@v4
+        with:
+          tflint_version: ${{ env.TFLINT_VERSION }}
+
+      - name: TFLint Init & Run
+        run: |
+          find . -name "*.tf" -not -path "./.terraform/*" -exec dirname {} \; | sort -u | while read dir; do
+            echo "=== Linting $dir ==="
+            (cd "$dir" && tflint --init && tflint) || exit 1
+          done
+
+  policy-check:
+    name: Policy Check (Checkov, tfsec, KICS)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run Checkov
+        uses: bridgecrewio/checkov-action@v12
+        with:
+          version: ${{ env.CHECKOV_VERSION }}
+          directory: .
+          framework: terraform
+          skip_download: true
+          output_format: sarif
+          output_file_path: checkov-results.sarif
+          quiet: true
+
+      - name: Run tfsec
+        uses: aquasecurity/tfsec-action@v1
+        with:
+          version: ${{ env.TFSEC_VERSION }}
+          sarif_file: tfsec-results.sarif
+          soft_fail: false
+
+      - name: Run KICS
+        uses: checkmarx/kics-action@v1
+        with:
+          version: ${{ env.KICS_VERSION }}
+          path: .
+          output_format: sarif
+          output_path: kics-results.sarif
+
+      - name: Upload SARIF to GitHub Security
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: checkov-results.sarif
+          category: checkov
+
+      - name: Upload tfsec SARIF
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: tfsec-results.sarif
+          category: tfsec
+
+      - name: Upload KICS SARIF
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: kics-results.sarif
+          category: kics
+
+  terratest:
+    name: Terratest (Integration Tests)
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request' && github.event.pull_request.labels.*.name contains 'test-integration'
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Configure AWS Credentials (Sandbox Account)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.SANDBOX_ACCOUNT_ID }}:role/GitHubActions-Terraform
+          aws-region: us-east-1
+
+      - name: Run Terratest
+        working-directory: ./test
+        run: |
+          go mod download
+          go test -v -timeout 45m -run TestVPCModule ./...

@@ -1,0 +1,74 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    ":enableVulnerabilityAlerts",
+    ":prConcurrentLimit10",
+    ":prHourlyLimit20"
+  ],
+  "packageRules": [
+    {
+      "description": "Terraform providers - major updates require manual review",
+      "matchManagers": ["terraform"],
+      "matchUpdateTypes": ["major"],
+      "automerge": false,
+      "schedule": ["after 10pm on monday"]
+    },
+    {
+      "description": "Terraform providers - minor/patch auto-merge",
+      "matchManagers": ["terraform"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "automerge": true,
+      "automergeType": "pr",
+      "platformAutomerge": true,
+      "schedule": ["after 10pm on monday"]
+    },
+    {
+      "description": "GitHub Actions - pin to SHA, update weekly",
+      "matchManagers": ["github-actions"],
+      "schedule": ["after 10pm on sunday"],
+      "automerge": true,
+      "automergeType": "pr",
+      "platformAutomerge": true
+    },
+    {
+      "description": "Docker base images - security updates only",
+      "matchManagers": ["dockerfile"],
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["alpine", "ubuntu", "debian", "amazonlinux", "distroless", "gcr.io/distroless/*"],
+      "schedule": ["after 10pm on monday"],
+      "automerge": true,
+      "automergeType": "pr",
+      "platformAutomerge": true
+    },
+    {
+      "description": "Terragrunt - minor/patch auto-merge",
+      "matchPackageNames": ["terragrunt"],
+      "automerge": true,
+      "automergeType": "pr"
+    },
+    {
+      "description": "TFLint, Checkov, tfsec, KICS - keep updated",
+      "matchPackageNames": ["tflint", "checkov", "tfsec", "kics"],
+      "automerge": true,
+      "automergeType": "pr"
+    }
+  ],
+  "terraform": {
+    "fileMatch": ["**/*.tf", "**/*.tfvars", "**/terragrunt.hcl"]
+  },
+  "github-actions": {
+    "fileMatch": [".github/workflows/**/*.yml", ".github/workflows/**/*.yaml"]
+  },
+  "dockerfile": {
+    "fileMatch": ["**/Dockerfile", "**/Dockerfile.*", "**/.devcontainer/Dockerfile"]
+  },
+  "ignoreDeps": [
+    "aws-cli"
+  ],
+  "prCreation": "not-pending",
+  "prPriority": 100,
+  "branchPrefix": "renovate/",
+  "commitMessagePrefix": "chore(deps): ",
+  "labels": ["dependencies", "renovate"]
+}
